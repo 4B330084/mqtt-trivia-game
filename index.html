@@ -1,0 +1,860 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MQTT 知識王（多人版）</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MQTT.js (WebSockets) -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <!-- Google Font: Inter & Noto Sans TC -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet" />
+    <style>
+        body {
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+            background: radial-gradient(circle at top right, #1e293b, #0f172a 60%, #020617);
+            min-height: 100vh;
+            color: #f8fafc;
+        }
+        .glass {
+            background: rgba(15, 23, 42, 0.72);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(148, 163, 184, 0.18);
+        }
+        .btn-ans {
+            transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.15s ease;
+        }
+        .btn-ans:active:not(:disabled) {
+            transform: scale(0.97);
+        }
+        .btn-ans:disabled {
+            opacity: 0.42;
+            cursor: not-allowed;
+        }
+        .timer-bar {
+            transition: width 1s linear;
+        }
+        /* 自訂捲軸 */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.4); }
+        ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.5); border-radius: 9999px; }
+    </style>
+</head>
+<body class="p-3 sm:p-6">
+    <!-- 主容器 -->
+    <div class="max-w-6xl mx-auto space-y-4">
+        <!-- 頂部標題列 -->
+        <header class="glass rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xl">
+            <div class="flex items-center gap-3">
+                <div class="w-11 h-11 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-purple-600 flex items-center justify-center text-2xl shadow-lg shrink-0">
+                    🧠
+                </div>
+                <div>
+                    <h1 class="text-xl sm:text-2xl font-black tracking-wide bg-clip-text text-transparent bg-gradient-to-r from-white to-cyan-200">
+                        MQTT 知識王（多人版）
+                    </h1>
+                    <p class="text-xs text-slate-400">不限人數同步作答｜進行中加入自動等候下一場｜10 秒限時｜房主踢人</p>
+                </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <span id="statusBadge" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/80 border border-slate-700 text-xs font-semibold text-slate-300">
+                    <span id="statusDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+                    <span id="statusText">尚未加入房間</span>
+                </span>
+                <button id="btnLeave" onclick="leaveRoom()" class="hidden px-3 py-1.5 rounded-full bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-bold transition">
+                    離開房間
+                </button>
+            </div>
+        </header>
+
+        <!-- 登入 / 模式選擇區 -->
+        <section id="lobbyPanel" class="glass rounded-2xl p-5 sm:p-6 shadow-xl space-y-5">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <!-- 暱稱 -->
+                <div>
+                    <label class="block text-xs font-bold text-slate-300 mb-1.5">你的暱稱</label>
+                    <input id="inputName" type="text" placeholder="輸入暱稱..." maxlength="16"
+                        class="w-full px-4 py-2.5 rounded-xl bg-slate-900/80 border border-slate-700 focus:border-cyan-400 focus:outline-none text-white text-sm" />
+                </div>
+                <!-- 房號 -->
+                <div>
+                    <label class="block text-xs font-bold text-slate-300 mb-1.5">房間代碼（多人同步用）</label>
+                    <input id="inputRoom" type="text" value="ai_quiz_01" placeholder="例如 ai_quiz_01" maxlength="20"
+                        class="w-full px-4 py-2.5 rounded-xl bg-slate-900/80 border border-slate-700 focus:border-cyan-400 focus:outline-none text-white text-sm disabled:opacity-40" />
+                </div>
+                <!-- 模式 / 角色 -->
+                <div>
+                    <label class="block text-xs font-bold text-slate-300 mb-1.5">遊玩模式 / 身分</label>
+                    <select id="selectRole" onchange="onRoleChange()"
+                        class="w-full px-4 py-2.5 rounded-xl bg-slate-900/80 border border-slate-700 focus:border-cyan-400 focus:outline-none text-white text-sm">
+                        <option value="host">👑 房主（發題＋管理＋一起作答）</option>
+                        <option value="player">🎮 多人玩家（同步作答）</option>
+                        <option value="spectator">👀 觀戰者（純觀看動態）</option>
+                        <option value="single">🧑‍💻 單人模式（離線練習）</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-700/60">
+                <p id="roleHint" class="text-xs text-cyan-200">
+                    房主可發送題目、踢除玩家並與所有玩家一起多人對戰。
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                    <label class="cursor-pointer px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 transition">
+                        📂 匯入 CSV 題庫
+                        <input id="csvInput" type="file" accept=".csv" class="hidden" onchange="handleCsvUpload(event)" />
+                    </label>
+                    <button onclick="enterGame()"
+                        class="px-6 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-sm shadow-lg shadow-cyan-500/20 transition">
+                        🚀 開始 / 加入房間
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- 主遊戲畫面 -->
+        <main id="gamePanel" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- 左側：題目與作答區 -->
+            <section class="lg:col-span-8 glass rounded-2xl p-4 sm:p-6 shadow-xl flex flex-col justify-between space-y-4">
+                <!-- 題號、主題、倒數秒數 -->
+                <div class="space-y-2.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span id="lblProgress" class="px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-xs font-bold">
+                                準備中
+                            </span>
+                            <span id="lblTopic" class="px-3 py-1 rounded-full bg-teal-500/20 border border-teal-400/40 text-teal-200 text-xs font-bold">
+                                主題：等待開始
+                            </span>
+                        </div>
+                        <div class="flex items-center gap-2 px-3 py-1 rounded-xl bg-slate-900/90 border border-slate-700">
+                            <span class="text-xs text-slate-400">剩餘</span>
+                            <span id="lblTimer" class="text-2xl font-black text-rose-400 tabular-nums w-8 text-center">10</span>
+                            <span class="text-xs text-slate-400">秒</span>
+                        </div>
+                    </div>
+                    <!-- 倒數進度條 -->
+                    <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                        <div id="timerBar" class="timer-bar h-full w-full bg-gradient-to-r from-emerald-400 via-amber-400 to-rose-500 rounded-full"></div>
+                    </div>
+                </div>
+
+                <!-- 題目文字框 -->
+                <div class="min-h-[150px] sm:min-h-[170px] rounded-2xl bg-slate-900/80 border border-slate-700/80 p-5 sm:p-7 flex items-center justify-center text-center">
+                    <p id="lblQuestion" class="text-lg sm:text-2xl font-bold leading-relaxed text-white">
+                        等待房主發送第一題...
+                    </p>
+                </div>
+
+                <!-- 狀態提示橫幅 -->
+                <div id="buzzBanner" class="px-4 py-2.5 rounded-xl bg-slate-800/70 border border-slate-600/60 text-center text-xs sm:text-sm font-bold text-slate-200">
+                    等待題目開始...
+                </div>
+
+                <!-- 作答按鈕：⭕ 是 / ❌ 否 -->
+                <div class="grid grid-cols-2 gap-3 sm:gap-4">
+                    <button id="btnTrue" onclick="submitAnswer('是')" disabled
+                        class="btn-ans py-5 sm:py-6 rounded-2xl bg-gradient-to-br from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-white text-xl sm:text-2xl font-black shadow-lg shadow-emerald-600/20 border border-emerald-300/30">
+                        ⭕ 是
+                    </button>
+                    <button id="btnFalse" onclick="submitAnswer('否')" disabled
+                        class="btn-ans py-5 sm:py-6 rounded-2xl bg-gradient-to-br from-rose-500 to-red-600 hover:from-rose-400 hover:to-red-500 text-white text-xl sm:text-2xl font-black shadow-lg shadow-rose-600/20 border border-rose-300/30">
+                        ❌ 否
+                    </button>
+                </div>
+
+                <!-- 解析區 -->
+                <div class="rounded-xl bg-slate-900/70 border border-slate-700/70 p-4">
+                    <p class="text-xs font-bold text-amber-300 mb-1">💡 答案與解析</p>
+                    <p id="lblExplanation" class="text-sm text-slate-300 leading-relaxed">
+                        作答完畢或 10 秒倒數結束後，將在此顯示正確答案與詳細解析。
+                    </p>
+                </div>
+
+                <!-- 底部操作列 -->
+                <div class="flex items-center justify-between pt-1">
+                    <span class="text-xs text-slate-400">計分：答對 +1｜答錯 -1｜逾時未答 -2</span>
+                    <button id="btnNextQuestion" onclick="triggerNextQuestion()"
+                        class="hidden px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 disabled:text-slate-400 text-white text-sm font-bold shadow-lg transition">
+                        發送下一題 →
+                    </button>
+                </div>
+            </section>
+
+            <!-- 右側：即時排名與觀戰動態 -->
+            <aside class="lg:col-span-4 space-y-4">
+                <!-- 即時排名 -->
+                <div class="glass rounded-2xl p-4 shadow-xl">
+                    <div class="flex items-center justify-between mb-3">
+                        <h2 class="text-sm font-black text-white flex items-center gap-1.5">🏆 即時排名</h2>
+                        <span id="playerCountBadge" class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-800 text-cyan-300 border border-slate-700">
+                            0 位玩家
+                        </span>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-sm text-left">
+                            <thead>
+                                <tr class="text-xs text-slate-400 border-b border-slate-700/80">
+                                    <th class="py-2 pl-2">#</th>
+                                    <th class="py-2">玩家</th>
+                                    <th class="py-2 text-center">分數</th>
+                                    <th class="py-2 text-right pr-2">狀態</th>
+                                    <th id="thKick" class="hidden py-2 text-center">管理</th>
+                                </tr>
+                            </thead>
+                            <tbody id="leaderboardBody" class="divide-y divide-slate-800/80">
+                                <tr>
+                                    <td colspan="5" class="py-6 text-center text-xs text-slate-500">目前尚無玩家加入</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- 觀戰區即時動態 -->
+                <div class="glass rounded-2xl p-4 shadow-xl flex flex-col h-[270px]">
+                    <h2 class="text-sm font-black text-white mb-2 flex items-center gap-1.5">👀 觀戰區即時動態</h2>
+                    <div id="spectatorLog" class="flex-1 overflow-y-auto space-y-1.5 text-xs pr-1">
+                        <div class="text-slate-500 italic">尚未有動態紀錄...</div>
+                    </div>
+                </div>
+            </aside>
+        </main>
+    </div>
+
+    <!-- 自訂提示 / 確認視窗 (不使用 alert/confirm) -->
+    <div id="modalOverlay" class="hidden fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="glass max-w-sm w-full rounded-2xl p-6 text-center space-y-4 shadow-2xl border border-slate-600/60">
+            <div id="modalIcon" class="text-4xl">ℹ️</div>
+            <h3 id="modalTitle" class="text-lg font-black text-white">提示</h3>
+            <p id="modalMessage" class="text-sm text-slate-300 leading-relaxed"></p>
+            <div id="modalButtons" class="flex items-center justify-center gap-3 pt-1">
+                <button onclick="closeModal()" class="px-6 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm transition">
+                    確定
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ==========================================
+        // 1. 內建預設題庫（來自 questions.csv 共 12 題）
+        // ==========================================
+        let QUESTIONS = [
+            { id: "1", topic: "模型學習", text: "深度學習能從範例找出規律。", answer: "是", explanation: "例如看過許多標示品種的花朵照片後，模型可以學到花瓣形狀和品種之間的關係。" },
+            { id: "2", topic: "查證來源", text: "AI 可能編造書名。", answer: "是", explanation: "書名看起來很像真的，書卻可能不存在。引用前，先查圖書館目錄。" },
+            { id: "3", topic: "提示與判斷", text: "問得越詳細，答案就一定正確。", answer: "否", explanation: "說清楚背景和限制有助於得到切題的回答，但日期、數字和引用仍要核對。" },
+            { id: "4", topic: "深度學習", text: "深度學習的「深」指的是模型思考的時間。", answer: "否", explanation: "「深」指神經網路有多層處理結構。回答花了幾秒，無法告訴你網路有幾層。" },
+            { id: "5", topic: "訓練資料", text: "只用白天的街景訓練，模型在夜間可能認不出行人。", answer: "是", explanation: "夜間的亮度和對比不同。要知道模型在夜間表現如何，就要用夜間的街景測試。" },
+            { id: "6", topic: "影像辨識", text: "影像辨識模型在訓練看過的圖片上準確，就一定能在新圖片上準確。", answer: "否", explanation: "它可能只記住了舊圖片的特徵，例如背景或角度。應該用沒見過的新圖片來測試表現。" },
+            { id: "7", topic: "資料偏誤", text: "訓練資料越多，就一定沒有偏誤。", answer: "否", explanation: "資料量大不代表各類對象都被平均納入。如果原本收集就偏向某個族群，結果仍可能不公平。" },
+            { id: "8", topic: "生成式 AI", text: "生成式 AI 的回答非常流暢有條理，就代表內容一定符合事實。", answer: "否", explanation: "模型擅長產生符合語法的文字，但可能會產生「幻覺」，把虛構資訊寫得像真的。" },
+            { id: "9", topic: "隱私安全", text: "把個人身分證字號或病歷輸入公開的 AI 聊天室是安全的。", answer: "否", explanation: "公開的 AI 工具可能會將輸入內容用於模型訓練或儲存，切勿輸入機密與個人隱私資料。" },
+            { id: "10", topic: "語音辨識", text: "在安靜環境訓練的語音辨識，到吵雜的車站辨識率可能會下降。", answer: "是", explanation: "背景噪音會干擾音訊特徵，實際部署前需要加入不同噪音環境的測試資料。" },
+            { id: "11", topic: "過度擬合", text: "模型在訓練資料上考 100 分，但實戰表現很差，這現象稱為過度擬合。", answer: "是", explanation: "過度擬合（Overfitting）表示模型死背了訓練資料的細節與雜訊，缺乏舉一反三的泛化能力。" },
+            { id: "12", topic: "人機協作", text: "AI 寫出來的程式碼只要能跑，就不需要人類做安全性檢查。", answer: "否", explanation: "AI 產生的程式碼可能潛藏安全漏洞、過時套件或邏輯盲點，仍須由人類審查與測試。" }
+        ];
+
+        // ==========================================
+        // 2. 全域狀態變數
+        // ==========================================
+        const MQTT_BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
+        let mqttClient = null;
+        let selectedRole = "host"; // host | player | spectator | single
+        let myName = "";
+        let roomId = "ai_quiz_01";
+        let players = {};          // { [name]: { name, score, status } }
+        let waitingPlayers = {};   // { [name]: { name } } 等候下一場的玩家
+        let isWaitingForNextGame = false;
+        let gameInProgress = false;
+        let currentIndex = -1;
+        let currentQuestion = null;
+        let timeLeft = 10;
+        let phase = "idle";        // idle | answering | finished
+        let hasAnsweredCurrent = false;
+        let answeredPlayers = new Set();
+        let timerInterval = null;
+        let autoNextTimeout = null;
+
+        // 初始化預設暱稱
+        document.getElementById("inputName").value = "Player_" + Math.floor(100 + Math.random() * 900);
+
+        // ==========================================
+        // 3. UI 輔助函式
+        // ==========================================
+        function onRoleChange() {
+            selectedRole = document.getElementById("selectRole").value;
+            const roomInput = document.getElementById("inputRoom");
+            const hint = document.getElementById("roleHint");
+
+            if (selectedRole === "single") {
+                roomInput.disabled = true;
+                hint.textContent = "單人模式不需連線 MQTT，作答後立即顯示解析並於 2.5 秒後跳下一題。";
+            } else {
+                roomInput.disabled = false;
+                if (selectedRole === "host") {
+                    hint.textContent = "房主可發送題目、踢除玩家並與所有玩家一起多人對戰。";
+                } else if (selectedRole === "spectator") {
+                    hint.textContent = "觀戰者可即時觀看題目、倒數、各玩家作答狀態與解析。";
+                } else {
+                    hint.textContent = "不限人數！若遊戲已經開始，加入後會先等候，下一場自動參賽。";
+                }
+            }
+        }
+
+        function setConnectionStatus(text, dotColorClass) {
+            document.getElementById("statusText").textContent = text;
+            document.getElementById("statusDot").className = `w-2.5 h-2.5 rounded-full ${dotColorClass}`;
+        }
+
+        function showBuzzBanner(text, className) {
+            const el = document.getElementById("buzzBanner");
+            el.textContent = text;
+            el.className = `px-4 py-2.5 rounded-xl border text-center text-xs sm:text-sm font-bold ${className}`;
+        }
+
+        function setAnswerButtonsEnabled(enabled) {
+            document.getElementById("btnTrue").disabled = !enabled;
+            document.getElementById("btnFalse").disabled = !enabled;
+        }
+
+        function addLog(text, colorClass = "text-slate-300") {
+            const logBox = document.getElementById("spectatorLog");
+            if (logBox.firstElementChild && logBox.firstElementChild.classList.contains("italic")) {
+                logBox.innerHTML = "";
+            }
+            const timeStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
+            const div = document.createElement("div");
+            div.className = `leading-snug ${colorClass}`;
+            div.innerHTML = `<span class="text-slate-500 mr-1">[${timeStr}]</span>${escapeHtml(text)}`;
+            logBox.prepend(div);
+        }
+
+        function escapeHtml(str) {
+            return String(str).replace(/[&<>"']/g, s => ({
+                "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+            }[s]));
+        }
+
+        function showModal(title, message, icon = "ℹ️") {
+            document.getElementById("modalIcon").textContent = icon;
+            document.getElementById("modalTitle").textContent = title;
+            document.getElementById("modalMessage").textContent = message;
+            document.getElementById("modalButtons").innerHTML = `
+                <button onclick="closeModal()" class="px-6 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm transition">
+                    確定
+                </button>`;
+            document.getElementById("modalOverlay").classList.remove("hidden");
+        }
+
+        function confirmKick(targetName) {
+            document.getElementById("modalIcon").textContent = "🚫";
+            document.getElementById("modalTitle").textContent = "確定踢除玩家？";
+            document.getElementById("modalMessage").textContent = `確定要將「${targetName}」移出房間嗎？`;
+            document.getElementById("modalButtons").innerHTML = `
+                <button onclick="closeModal()" class="px-5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-bold text-sm transition">
+                    取消
+                </button>
+                <button onclick="executeKick('${escapeHtml(targetName)}')" class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm transition">
+                    確定踢除
+                </button>`;
+            document.getElementById("modalOverlay").classList.remove("hidden");
+        }
+
+        function closeModal() {
+            document.getElementById("modalOverlay").classList.add("hidden");
+        }
+
+        // ==========================================
+        // 4. 匯入自訂 CSV 題庫
+        // ==========================================
+        function handleCsvUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function (e) {
+                try {
+                    const text = e.target.result;
+                    const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
+                    const loaded = [];
+                    for (let i = 1; i < lines.length; i++) {
+                        const cols = lines[i].split(",");
+                        if (cols.length >= 5) {
+                            loaded.push({
+                                id: cols[0].trim(),
+                                topic: cols[1].trim(),
+                                text: cols[2].trim(),
+                                answer: cols[3].trim(),
+                                explanation: cols.slice(4).join(",").trim()
+                            });
+                        }
+                    }
+                    if (loaded.length > 0) {
+                        QUESTIONS = loaded;
+                        showModal("題庫匯入成功", `已成功載入 ${QUESTIONS.length} 道題目！`, "✅");
+                    } else {
+                        showModal("匯入失敗", "找不到有效的題目列，請確認格式為：題號,主題,題目,答案,解析", "⚠️");
+                    }
+                } catch (err) {
+                    showModal("讀取錯誤", err.message, "❌");
+                }
+            };
+            reader.readAsText(file, "UTF-8");
+        }
+
+        // ==========================================
+        // 5. 進入 / 離開房間與 MQTT 連線
+        // ==========================================
+        function enterGame() {
+            myName = document.getElementById("inputName").value.trim();
+            roomId = document.getElementById("inputRoom").value.trim();
+            selectedRole = document.getElementById("selectRole").value;
+
+            if (!myName) {
+                showModal("提示", "請先輸入你的暱稱！", "⚠️");
+                return;
+            }
+            if (selectedRole !== "single" && !roomId) {
+                showModal("提示", "多人模式請輸入房間代碼！", "⚠️");
+                return;
+            }
+
+            // 重置狀態
+            players = {};
+            waitingPlayers = {};
+            isWaitingForNextGame = false;
+            gameInProgress = false;
+            currentIndex = -1;
+            currentQuestion = null;
+            phase = "idle";
+            answeredPlayers.clear();
+            document.getElementById("spectatorLog").innerHTML = "";
+            updateLeaderboard();
+
+            // 切換畫面
+            document.getElementById("lobbyPanel").classList.add("hidden");
+            document.getElementById("gamePanel").classList.remove("hidden");
+            document.getElementById("btnLeave").classList.remove("hidden");
+            document.getElementById("thKick").classList.toggle("hidden", selectedRole !== "host");
+
+            const nextBtn = document.getElementById("btnNextQuestion");
+            if (selectedRole === "single") {
+                setConnectionStatus("單人模式中", "bg-emerald-400");
+                players[myName] = { name: myName, score: 0, status: "準備中" };
+                updateLeaderboard();
+                nextBtn.classList.remove("hidden");
+                nextBtn.disabled = false;
+                nextBtn.textContent = "下一題 →";
+                addLog(`🧑‍💻 ${myName} 開始單人練習！`, "text-cyan-300");
+                triggerNextQuestion();
+                return;
+            }
+
+            // 多人 MQTT 連線
+            setConnectionStatus("連線中...", "bg-amber-400");
+            const clientId = `quiz_${myName}_${Math.random().toString(16).slice(2, 8)}`;
+            mqttClient = mqtt.connect(MQTT_BROKER_URL, { clientId, clean: true });
+
+            mqttClient.on("connect", () => {
+                mqttClient.subscribe(`trivia/${roomId}/#`, (err) => {
+                    if (err) {
+                        showModal("訂閱失敗", err.message, "❌");
+                        return;
+                    }
+                    const roleText = selectedRole === "host" ? "房主" : selectedRole === "player" ? "玩家" : "觀戰者";
+                    setConnectionStatus(`房號: ${roomId} (${roleText})`, "bg-emerald-400");
+
+                    if (selectedRole === "host") {
+                        nextBtn.classList.remove("hidden");
+                        nextBtn.disabled = false;
+                        nextBtn.textContent = "發送下一題 →";
+                        document.getElementById("lblQuestion").textContent = `題庫已就緒（共 ${QUESTIONS.length} 題），點擊下方「發送下一題」開始比賽！`;
+                    } else if (selectedRole === "spectator") {
+                        nextBtn.classList.add("hidden");
+                        document.getElementById("lblQuestion").textContent = "你目前在【觀戰區】，等待房主出題...";
+                    } else {
+                        nextBtn.classList.add("hidden");
+                        document.getElementById("lblQuestion").textContent = "已進入房間，等待房主發送題目...";
+                    }
+
+                    publishMqtt("join", { sender: myName, role: selectedRole });
+                });
+            });
+
+            mqttClient.on("message", (topic, message) => {
+                try {
+                    const payload = JSON.parse(message.toString());
+                    handleIncomingMessage(topic, payload);
+                } catch (e) {
+                    console.error("MQTT parse error:", e);
+                }
+            });
+
+            mqttClient.on("error", (err) => {
+                setConnectionStatus("連線錯誤", "bg-rose-500");
+                addLog(`MQTT 錯誤：${err.message}`, "text-rose-400");
+            });
+        }
+
+        function leaveRoom() {
+            clearInterval(timerInterval);
+            clearTimeout(autoNextTimeout);
+            if (mqttClient) {
+                mqttClient.end(true);
+                mqttClient = null;
+            }
+            isWaitingForNextGame = false;
+            gameInProgress = false;
+            setAnswerButtonsEnabled(false);
+            setConnectionStatus("尚未加入房間", "bg-slate-500");
+            document.getElementById("gamePanel").classList.add("hidden");
+            document.getElementById("btnLeave").classList.add("hidden");
+            document.getElementById("lobbyPanel").classList.remove("hidden");
+        }
+
+        function publishMqtt(subTopic, payload) {
+            if (!mqttClient || !mqttClient.connected) return;
+            mqttClient.publish(`trivia/${roomId}/${subTopic}`, JSON.stringify(payload));
+        }
+
+        function executeKick(targetName) {
+            closeModal();
+            publishMqtt("kick", { sender: myName, target: targetName });
+        }
+
+        // ==========================================
+        // 6. 處理 MQTT 訊息
+        // ==========================================
+        function handleIncomingMessage(topic, payload) {
+            if (topic.endsWith("/join")) {
+                const roleLabel = payload.role === "host" ? "房主" : payload.role === "player" ? "玩家" : "觀戰者";
+                if (payload.role === "player" || payload.role === "host") {
+                    if (gameInProgress && !players[payload.sender]) {
+                        // 遊戲進行中：加入「等候下一場」名單
+                        if (!waitingPlayers[payload.sender]) {
+                            waitingPlayers[payload.sender] = { name: payload.sender };
+                            addLog(`⏳ [${roleLabel}] ${payload.sender} 已進入等候區，將於下一場加入！`, "text-amber-300");
+                        }
+                        if (payload.sender === myName) {
+                            enterWaitingMode();
+                        } else if (selectedRole === "host") {
+                            publishMqtt("force_wait", { sender: myName, target: payload.sender });
+                        }
+                        updateLeaderboard();
+                    } else if (!players[payload.sender]) {
+                        players[payload.sender] = { name: payload.sender, score: 0, status: "準備中" };
+                        updateLeaderboard();
+                        addLog(`➕ [${roleLabel}] ${payload.sender} 加入了房間`, "text-emerald-300");
+                    }
+                } else {
+                    addLog(`👀 [觀戰者] ${payload.sender} 進入觀戰區`, "text-slate-300");
+                }
+
+            } else if (topic.endsWith("/force_wait")) {
+                if (payload.target === myName && !isWaitingForNextGame && selectedRole !== "spectator") {
+                    enterWaitingMode();
+                }
+
+            } else if (topic.endsWith("/new_game")) {
+                startNewGameUI(payload.players || []);
+
+            } else if (topic.endsWith("/question")) {
+                if (!gameInProgress) gameInProgress = true;
+                startQuestionUI(payload.question);
+
+            } else if (topic.endsWith("/score")) {
+                if (!players[payload.sender]) {
+                    players[payload.sender] = { name: payload.sender, score: 0, status: "" };
+                }
+                players[payload.sender].score = payload.score;
+                players[payload.sender].status = payload.status;
+                answeredPlayers.add(payload.sender);
+                updateLeaderboard();
+
+                const color = payload.status.includes("答對") ? "text-emerald-300" : "text-rose-300";
+                addLog(`📊 ${payload.sender} ${payload.status}（目前 ${payload.score} 分）`, color);
+
+                checkAllPlayersFinished();
+
+            } else if (topic.endsWith("/kick")) {
+                const target = payload.target;
+                if (players[target]) {
+                    delete players[target];
+                    answeredPlayers.delete(target);
+                }
+                if (waitingPlayers[target]) {
+                    delete waitingPlayers[target];
+                }
+                updateLeaderboard();
+                addLog(`🚫 房主將玩家 ${target} 踢出了房間！`, "text-rose-400 font-bold");
+
+                if (target === myName) {
+                    leaveRoom();
+                    showModal("已被踢出房間", "房主已將你移出目前的遊戲房間。", "🚫");
+                }
+            }
+        }
+
+        // 當遊戲進行中才加入房間的玩家，進入「等候下一場」模式
+        function enterWaitingMode() {
+            isWaitingForNextGame = true;
+            setAnswerButtonsEnabled(false);
+            setConnectionStatus(`房號: ${roomId} (等候下一場)`, "bg-amber-400");
+            showBuzzBanner("⏳ 目前本場遊戲進行中，你將在下一場自動加入！", "bg-amber-500/20 border-amber-400/50 text-amber-200");
+            showModal("已進入等候區", "本場遊戲已經開始，系統已為你保留資格，請等待這場結束後，將於下一場自動加入！", "⏳");
+        }
+
+        // 開始新一場（將等候區的玩家全部拉進正式名單並歸零分數）
+        function startNewGameUI(activeNames) {
+            gameInProgress = true;
+            currentIndex = -1;
+            answeredPlayers.clear();
+            isWaitingForNextGame = false;
+            players = {};
+            waitingPlayers = {};
+            activeNames.forEach(name => {
+                players[name] = { name: name, score: 0, status: "準備中" };
+            });
+            if (selectedRole !== "spectator" && selectedRole !== "single") {
+                const roleText = selectedRole === "host" ? "房主" : "玩家";
+                setConnectionStatus(`房號: ${roomId} (${roleText})`, "bg-emerald-400");
+            }
+            const nextBtn = document.getElementById("btnNextQuestion");
+            nextBtn.disabled = false;
+            nextBtn.textContent = selectedRole === "single" ? "下一題 →" : "發送下一題 →";
+            updateLeaderboard();
+            addLog("🔄 新的一場遊戲開始！等候區玩家已全部加入！", "text-emerald-300 font-bold");
+        }
+
+        // ==========================================
+        // 7. 題目流程、10 秒倒數與自動跳題
+        // ==========================================
+        function triggerNextQuestion() {
+            clearInterval(timerInterval);
+            clearTimeout(autoNextTimeout);
+
+            // 若上一場已結束，點擊按鈕即開啟新一場並讓等候區玩家加入
+            if (currentIndex >= QUESTIONS.length - 1 && phase === "idle" && selectedRole !== "single") {
+                const allNames = Array.from(new Set([...Object.keys(players), ...Object.keys(waitingPlayers)]));
+                publishMqtt("new_game", { sender: myName, players: allNames });
+                setTimeout(() => {
+                    currentIndex = 0;
+                    publishMqtt("question", { sender: myName, question: QUESTIONS[0] });
+                }, 300);
+                return;
+            }
+
+            currentIndex++;
+            if (currentIndex >= QUESTIONS.length) {
+                phase = "idle";
+                gameInProgress = false;
+                setAnswerButtonsEnabled(false);
+                if (selectedRole === "host") {
+                    const nextBtn = document.getElementById("btnNextQuestion");
+                    nextBtn.disabled = false;
+                    nextBtn.textContent = "開始新一場 →";
+                } else {
+                    document.getElementById("btnNextQuestion").disabled = true;
+                }
+                showModal("遊戲結束！", "所有題目都已作答完畢，快看看右側的最終排名吧！（房主可點擊「開始新一場」讓等候區玩家一起加入）", "🏆");
+                return;
+            }
+
+            gameInProgress = true;
+            const q = QUESTIONS[currentIndex];
+            if (selectedRole === "single") {
+                startQuestionUI(q);
+            } else {
+                publishMqtt("question", { sender: myName, question: q });
+            }
+        }
+
+        function startQuestionUI(q) {
+            clearInterval(timerInterval);
+            clearTimeout(autoNextTimeout);
+            currentQuestion = q;
+            phase = "answering";
+            timeLeft = 10;
+            hasAnsweredCurrent = false;
+            answeredPlayers.clear();
+
+            // 同步更新題號索引（讓觀戰者與玩家看到正確進度）
+            const idx = QUESTIONS.findIndex(item => item.id === q.id);
+            if (idx !== -1) currentIndex = idx;
+
+            document.getElementById("lblProgress").textContent = `第 ${currentIndex + 1} / ${QUESTIONS.length} 題`;
+            document.getElementById("lblTopic").textContent = `主題：${q.topic}`;
+            document.getElementById("lblQuestion").textContent = q.text;
+            document.getElementById("lblExplanation").textContent = "作答倒數中，結束後將顯示正確答案與解析...";
+            updateTimerDisplay();
+
+            Object.values(players).forEach(p => p.status = "思考中...");
+            updateLeaderboard();
+
+            // 題目出現立即解鎖作答按鈕並開始 10 秒倒數（等候下一場的玩家不可作答）
+            if (!isWaitingForNextGame && (selectedRole === "single" || selectedRole === "player" || selectedRole === "host")) {
+                setAnswerButtonsEnabled(true);
+                showBuzzBanner("📝 同步作答中！請在 10 秒內點擊「⭕ 是」或「❌ 否」！", "bg-cyan-500/20 border-cyan-400/50 text-cyan-200");
+            } else if (isWaitingForNextGame) {
+                setAnswerButtonsEnabled(false);
+                showBuzzBanner("⏳ 等候下一場中：目前暫時觀戰，下一場將自動加入！", "bg-amber-500/20 border-amber-400/50 text-amber-200");
+            } else {
+                setAnswerButtonsEnabled(false);
+                showBuzzBanner("👀 觀戰中：玩家正在同步作答...", "bg-slate-700/80 border-slate-500 text-slate-200");
+            }
+
+            addLog(`▶️ 第 ${q.id} 題開始：【${q.topic}】（開始 10 秒倒數）`, "text-cyan-300");
+
+            timerInterval = setInterval(() => {
+                timeLeft--;
+                updateTimerDisplay();
+
+                if (timeLeft <= 0) {
+                    clearInterval(timerInterval);
+                    setAnswerButtonsEnabled(false);
+
+                    if (!isWaitingForNextGame && (selectedRole === "single" || selectedRole === "player" || selectedRole === "host") && !hasAnsweredCurrent) {
+                        hasAnsweredCurrent = true;
+                        applyScore(-2, "逾時 (-2)");
+                    } else if (selectedRole !== "single") {
+                        finishQuestionAndScheduleNext("⏰ 時間到！");
+                    }
+                    addLog("⏰ 時間到！已公布正確答案與解析。", "text-amber-300");
+                }
+            }, 1000);
+        }
+
+        function updateTimerDisplay() {
+            document.getElementById("lblTimer").textContent = Math.max(0, timeLeft);
+            const pct = Math.max(0, (timeLeft / 10) * 100);
+            document.getElementById("timerBar").style.width = `${pct}%`;
+        }
+
+        function submitAnswer(choice) {
+            if (phase !== "answering" || hasAnsweredCurrent || !currentQuestion || isWaitingForNextGame) return;
+            hasAnsweredCurrent = true;
+            setAnswerButtonsEnabled(false);
+
+            const isCorrect = choice === currentQuestion.answer;
+            const delta = isCorrect ? 1 : -1;
+            const statusText = isCorrect ? "答對 (+1)" : "答錯 (-1)";
+
+            showBuzzBanner(
+                isCorrect ? "✅ 已送出答案！等待本題結算..." : "❌ 已送出答案！等待本題結算...",
+                isCorrect ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200" : "bg-rose-500/20 border-rose-400/50 text-rose-200"
+            );
+
+            applyScore(delta, statusText);
+        }
+
+        function applyScore(delta, statusText) {
+            if (!players[myName]) {
+                players[myName] = { name: myName, score: 0, status: "" };
+            }
+            players[myName].score += delta;
+            players[myName].status = statusText;
+            answeredPlayers.add(myName);
+            updateLeaderboard();
+
+            if (selectedRole === "single") {
+                addLog(`${myName} ${statusText}（目前 ${players[myName].score} 分）`, delta > 0 ? "text-emerald-300" : "text-rose-300");
+                finishQuestionAndScheduleNext(delta > 0 ? "✅ 答對了！" : delta === -1 ? "❌ 答錯了！" : "⏰ 時間到！");
+            } else {
+                publishMqtt("score", { sender: myName, score: players[myName].score, status: statusText });
+            }
+        }
+
+        function checkAllPlayersFinished() {
+            const totalPlayers = Object.keys(players).length;
+            if (phase === "answering" && totalPlayers > 0 && answeredPlayers.size >= totalPlayers) {
+                finishQuestionAndScheduleNext("🎉 全員作答完畢！");
+            }
+        }
+
+        function finishQuestionAndScheduleNext(reasonText) {
+            if (phase === "finished") return;
+            phase = "finished";
+            clearInterval(timerInterval);
+            setAnswerButtonsEnabled(false);
+
+            if (currentQuestion) {
+                document.getElementById("lblExplanation").innerHTML =
+                    `<span class="font-bold text-white">【正確答案：${escapeHtml(currentQuestion.answer)}】</span> ${escapeHtml(currentQuestion.explanation)}`;
+            }
+
+            showBuzzBanner(`${reasonText} 2.5 秒後自動進入下一題...`, "bg-indigo-500/20 border-indigo-400/50 text-indigo-200");
+
+            autoNextTimeout = setTimeout(() => {
+                if (selectedRole === "single" || selectedRole === "host") {
+                    triggerNextQuestion();
+                }
+            }, 2500);
+        }
+
+        // ==========================================
+        // 8. 更新即時排名與等候區名單
+        // ==========================================
+        function updateLeaderboard() {
+            const tbody = document.getElementById("leaderboardBody");
+            const sorted = Object.values(players).sort((a, b) => b.score - a.score);
+            const waitCount = Object.keys(waitingPlayers).length;
+            document.getElementById("playerCountBadge").textContent = waitCount > 0
+                ? `${sorted.length} 位玩家（${waitCount} 等候）`
+                : `${sorted.length} 位玩家`;
+
+            if (sorted.length === 0 && waitCount === 0) {
+                tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-xs text-slate-500">目前尚無玩家加入</td></tr>`;
+                return;
+            }
+
+            const activeRows = sorted.map((p, idx) => {
+                const rankBadge = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}`;
+                let statusClass = "text-slate-400";
+                if (p.status.includes("答對")) statusClass = "text-emerald-400 font-bold";
+                else if (p.status.includes("答錯") || p.status.includes("逾時")) statusClass = "text-rose-400 font-bold";
+                else if (p.status.includes("思考")) statusClass = "text-amber-300";
+
+                const kickCell = selectedRole === "host"
+                    ? `<td class="py-2 text-center">
+                        <button onclick="confirmKick('${escapeHtml(p.name)}')" class="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500 text-rose-300 hover:text-white text-xs font-bold border border-rose-500/40 transition">
+                            踢除
+                        </button>
+                       </td>`
+                    : "";
+
+                return `
+                    <tr class="hover:bg-slate-800/40 transition">
+                        <td class="py-2.5 pl-2 font-bold">${rankBadge}</td>
+                        <td class="py-2.5 font-medium text-white truncate max-w-[110px]">${escapeHtml(p.name)}</td>
+                        <td class="py-2.5 text-center font-black text-cyan-300 tabular-nums">${p.score}</td>
+                        <td class="py-2.5 text-right pr-2 text-xs ${statusClass}">${escapeHtml(p.status)}</td>
+                        ${kickCell}
+                    </tr>
+                `;
+            }).join("");
+
+            const waitingRows = Object.values(waitingPlayers).map(w => {
+                const kickCell = selectedRole === "host"
+                    ? `<td class="py-2 text-center">
+                        <button onclick="confirmKick('${escapeHtml(w.name)}')" class="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500 text-rose-300 hover:text-white text-xs font-bold border border-rose-500/40 transition">
+                            踢除
+                        </button>
+                       </td>`
+                    : "";
+                return `
+                    <tr class="bg-amber-500/5 hover:bg-amber-500/10 transition">
+                        <td class="py-2 pl-2 text-xs text-amber-400">⏳</td>
+                        <td class="py-2 font-medium text-amber-200 truncate max-w-[110px]">${escapeHtml(w.name)}</td>
+                        <td class="py-2 text-center text-xs text-slate-500">-</td>
+                        <td class="py-2 text-right pr-2 text-xs text-amber-300">等候下一場</td>
+                        ${kickCell}
+                    </tr>
+                `;
+            }).join("");
+
+            tbody.innerHTML = activeRows + waitingRows;
+        }
+    </script>
+</body>
+</html>
